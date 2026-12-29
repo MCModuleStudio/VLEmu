@@ -202,12 +202,64 @@ static void test_smf(void) {
     printf("  SMF OK: Type 1 multi-track, VLQ, running status, tempo change, SysEx\n");
 }
 
+static void test_smf_packets(void) {
+    uint8_t midi[] = {
+        'M','T','h','d', 0,0,0,6, 0,0, 0,1, 0,100,
+        'M','T','r','k', 0,0,0,19,
+        0, 0xF0, 2, 0x7D, 1,
+        50, 0xF7, 2, 2, 0xF7,
+        0, 0xF7, 2, 0xC0, 5,
+        50, 0xFF, 0x2F, 0
+    };
+    VlSmfPlayer p = {0};
+    SmfCapture cap = {0};
+    CHECK(vl_smf_load_memory(&p, midi, sizeof(midi)) == 0, "load split SysEx");
+    vl_smf_advance(&p, 0.0, smf_cb, &cap);
+    CHECK(cap.count == 1 && cap.lens[0] == 3 && cap.first[0][0] == 0xF0,
+          "first SysEx packet starts at tick zero");
+    vl_smf_advance(&p, 0.25, smf_cb, &cap);
+    CHECK(cap.count == 3 && cap.lens[1] == 2 && cap.first[1][0] == 2 &&
+          cap.first[1][1] == 0xF7, "SysEx continuation at tick 50");
+    CHECK(cap.lens[2] == 2 && cap.first[2][0] == 0xC0 && cap.first[2][1] == 5,
+          "F7 escape sends only its payload");
+    CHECK(!vl_smf_is_finished(&p), "wait for trailing silence");
+    vl_smf_advance(&p, 0.25, smf_cb, &cap);
+    CHECK(vl_smf_is_finished(&p), "finish at end-of-track tick");
+    vl_smf_free(&p);
+
+    CHECK(vl_smf_load_memory(&p, midi, sizeof(midi) - 1) != 0, "reject truncated track");
+    vl_smf_free(&p);
+    midi[21] = 19 - 1;
+    CHECK(vl_smf_load_memory(&p, midi, sizeof(midi) - 1) != 0, "reject incomplete meta event");
+    CHECK(!p.events && !p.msg_blob, "discard partial events after parse failure");
+    vl_smf_free(&p);
+    midi[21] = 19;
+    midi[11] = 0;
+    CHECK(vl_smf_load_memory(&p, midi, sizeof(midi)) != 0, "reject zero tracks");
+    vl_smf_free(&p);
+    midi[11] = 1;
+    midi[13] = 0;
+    CHECK(vl_smf_load_memory(&p, midi, sizeof(midi)) != 0, "reject zero PPQ");
+    vl_smf_free(&p);
+    midi[12] = 0xE7;
+    CHECK(vl_smf_load_memory(&p, midi, sizeof(midi)) != 0, "reject zero ticks per frame");
+    vl_smf_free(&p);
+    midi[13] = 4;
+    CHECK(vl_smf_load_memory(&p, midi, sizeof(midi)) == 0 &&
+          fabs(p.duration_sec - 1.0) < 1e-6, "25 fps at 4 ticks per frame");
+    vl_smf_free(&p);
+    memset(midi + 4, 0xFF, 4);
+    CHECK(vl_smf_load_memory(&p, midi, sizeof(midi)) != 0, "reject oversized header");
+    vl_smf_free(&p);
+}
+
 int main(void) {
     printf("=== test_io_util ===\n");
     test_vl70_lcd_and_panel();
     test_svg();
     test_cgrom();
     test_smf();
+    test_smf_packets();
     if (g_failures == 0) {
         printf("PASS: all io_util tests passed!\n");
         return 0;
