@@ -45,7 +45,8 @@ add_executable(vlemu
 target_link_libraries(vlemu PRIVATE vlcore gdi32 user32 winmm comdlg32)
 
 install(TARGETS vlemu RUNTIME DESTINATION .)
-install(FILES VL1.bat VL70-m.bat README.md README.zh-CN.md LICENSE DESTINATION .)
+install(FILES VL1.bat VL70-m.bat LICENSE DESTINATION .)
+install(FILES README.md README.zh-CN.md DESTINATION . OPTIONAL)
 
 include(CTest)
 if(BUILD_TESTING)
