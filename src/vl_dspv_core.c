@@ -53,6 +53,11 @@
 
 static const int32_t CLAMP_TAB[8] = { 0, 1, 0, 0, 2, 3, 2, 3 };
 
+/* Scale signed samples without left-shifting negative values. */
+static inline int64_t to_acc(int32_t value) {
+    return (int64_t)value * 32768;
+}
+
 static inline int shift_of(int c) {
     int code = (c >> 3) & 3;
     return code == 3 ? 4 : code;
@@ -207,7 +212,7 @@ static void decode_slot(VlDspVCore *c, int s) {
     int g = (int)((p >> 32) & 7u);
     c->group[s] = (uint8_t)g;
     c->smooth_count = -1;
-    c->target[s] = (int64_t)(int16_t)((p >> 16) & 0xffffu) << 16;
+    c->target[s] = (int64_t)(int16_t)((p >> 16) & 0xffffu) * 65536;
     if (g == 0) {
         c->current[s] = c->target[s];
     }
@@ -286,9 +291,9 @@ static inline int64_t slot_product(const VlDspVCore *c, int s, bool from_latch, 
     int32_t x = (o & 1) != 0 ? tv : rv;
     switch ((o >> 3) & 3) {
     case 0: return 0;
-    case 1: return (int64_t)mult << 15;
+    case 1: return to_acc(mult);
     case 2: return ((int64_t)mult * (int64_t)x) >> (c->frac - 15);
-    default: return (int64_t)x << 15;
+    default: return to_acc(x);
     }
 }
 
@@ -306,7 +311,7 @@ static inline int32_t outside_source(const VlDspVCore *c, int s, int source) {
 
 static inline int64_t feedback_error(VlDspVCore *c, int s, int64_t result) {
     int64_t exact = result + c->err[s];
-    int64_t cut = (exact >> 15) << 15;
+    int64_t cut = exact & ~INT64_C(0x7fff);
     if (cut > c->acc_max || cut < c->acc_min) {
         c->err[s] = 0;
         return cut > c->acc_max ? c->acc_max : c->acc_min;
@@ -365,8 +370,8 @@ bool vl_dspv_core_init(VlDspVCore *c, int fraction, int memory_words, int read_d
     c->frac = fraction;
     c->max_val = (int32_t)(sign_bit - 1u);
     c->min_val = (int32_t)(0u - sign_bit);
-    c->acc_max = (int64_t)c->max_val << 15;
-    c->acc_min = (int64_t)c->min_val << 15;
+    c->acc_max = to_acc(c->max_val);
+    c->acc_min = to_acc(c->min_val);
     c->read_delay = read_delay;
     c->latch_bits = 16;
     c->delay_bits = (fraction + 1 < 24) ? (fraction + 1) : 24;
@@ -535,7 +540,7 @@ int32_t vl_dspv_core_get_meter_value(const VlDspVCore *c) { return c->meter_valu
 int32_t vl_dspv_core_get_meter_high(const VlDspVCore *c) { return (c->meter_value >> (c->frac - 15)) & 0xffff; }
 int32_t vl_dspv_core_get_meter_low(const VlDspVCore *c) {
     int sh = c->frac - 15;
-    int64_t val = ((int64_t)c->meter_value << 15) >> sh;
+    int64_t val = to_acc(c->meter_value) >> sh;
     return (int32_t)val & 0x7fff;
 }
 
@@ -600,7 +605,7 @@ int32_t vl_dspv_core_sample(VlDspVCore *c) {
             prod = slot_product(c, s, (c->op[s] & 2) == 0, rv, tv);
         }
         int source = (int)((w >> W_ACC) & 3u);
-        int64_t addend = ((int64_t)file[(w >> W_C) & 127u] << 15)
+        int64_t addend = to_acc(file[(w >> W_C) & 127u])
                        + (int64_t)((uint64_t)(-(int64_t)(source & 1)) & (uint64_t)sum)
                        + (int64_t)((uint64_t)(-(int64_t)(source >> 1)) & (uint64_t)(sum >> 15));
         uint64_t negate = (uint64_t)(-(int64_t)((w >> W_NEG) & 1u))
@@ -714,7 +719,7 @@ void vl_dspv_core_step(VlDspVCore *c, int s) {
         int64_t prod = slot_product(c, s, use_latch, rv, tv);
         int64_t addend;
         if ((o & 0x40) != 0) {
-            addend = (int64_t)((o & 0x20) != 0 ? tv : rv) << 15;
+            addend = to_acc((o & 0x20) != 0 ? tv : rv);
         } else if ((o & 0x80) != 0) {
             addend = 0;
         } else if ((o & 0x20) != 0) {

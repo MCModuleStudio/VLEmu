@@ -22,6 +22,19 @@ static void write_slot(VlDspVCore *c, int bank, int slot, uint64_t val) {
     }
 }
 
+static void test_dspv_signed_scaling(void) {
+    VlDspVCore c;
+    for (int frac = 15; frac <= 31; frac++) {
+        assert(vl_dspv_core_init(&c, frac, VL_DSPV_MEMORY_32K, VL_DSPV_READ_DELAY_24_BITS));
+        int64_t limit = INT64_C(1) << (frac + 15);
+        assert(c.acc_min == -limit);
+        assert(c.acc_max == limit - 32768);
+        write_slot(&c, 1, 2, UINT64_C(0x80000000));
+        assert(c.target[2] == INT32_MIN);
+        vl_dspv_core_free(&c);
+    }
+}
+
 static void test_dspv_core_basics(void) {
     VlDspVCore c;
     assert(vl_dspv_core_init_default(&c, VL_DSPV_MEMORY_32K, VL_DSPV_READ_DELAY_24_BITS));
@@ -62,6 +75,8 @@ static void test_dspv_core_basics(void) {
     int32_t out = vl_dspv_core_sample(&c);
     assert(out == test_in);
     assert(vl_dspv_core_get_t(&c, 1) == test_in);
+    vl_dspv_core_set_serial_input(&c, 0, -test_in, 0);
+    assert(vl_dspv_core_sample(&c) == -test_in);
 
     /* Compare sample() vs step() consistency on 16-sample noise + accumulator sequence */
     VlDspVCore a, b;
@@ -271,6 +286,7 @@ static void test_meg_blocks(void) {
 
 int main(void) {
     printf("=== test_dsp_meg ===\n");
+    test_dspv_signed_scaling();
     test_dspv_core_basics();
     test_dspv70_wrapper();
     test_meg_blocks();
