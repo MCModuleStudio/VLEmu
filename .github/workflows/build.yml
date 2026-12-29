@@ -1,0 +1,75 @@
+name: CI Build and Upload Windows x64
+
+on:
+  push:
+    branches:
+      - "**"
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".github/**"
+
+concurrency:
+  group: ci-win64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-upload:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC Developer Shell
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure CMake
+        shell: cmd
+        run: |
+          cmake -S . -B build -G "NMake Makefiles" ^
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo ^
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ^
+            -DBUILD_TESTING=OFF
+
+      - name: Build vlemu
+        shell: cmd
+        run: |
+          cmake --build build --target vlemu --config RelWithDebInfo
+
+      - name: Pack all files
+        id: pack
+        shell: pwsh
+        run: |
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          $stage = Join-Path $PWD "dist/vlemu-$sha-win64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          cmake --install build --prefix $stage --config RelWithDebInfo
+
+          $pdb = "build/vlemu.pdb"
+          if (-not (Test-Path $pdb)) {
+            throw "Expected PDB not found at $pdb"
+          }
+          Copy-Item $pdb -Destination $stage
+
+          $zipPath = "dist/vlemu-$sha-win64-all.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+          $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
+          $shaFile = "dist/SHA256SUMS.txt"
+          "$hash  $(Split-Path $zipPath -Leaf)" | Out-File -Encoding ascii $shaFile
+
+          "ZIP_PATH=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "SHA_PATH=$shaFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vlemu-win64-${{ github.ref_name }}
+          path: |
+            ${{ steps.pack.outputs.ZIP_PATH }}
+            ${{ steps.pack.outputs.SHA_PATH }}
+          retention-days: 14
