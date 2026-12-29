@@ -1,0 +1,18 @@
+/build/
+/dist/
+/roms/
+
+# ROM dumps, battery RAM and other binaries must not be committed
+*.bin
+*.rom
+*.ic26
+*.ic67
+*.zip
+*.img
+*.flp
+*.ima
+*.svg
+*.exe
+*.wav
+*.mid
+*.midi
