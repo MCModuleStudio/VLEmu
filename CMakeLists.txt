@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(vlemu C)
 
-if(NOT WIN32 OR NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    message(FATAL_ERROR "vlemu needs Windows and a GCC or Clang (MinGW-w64) compiler.")
+if(NOT WIN32 OR NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|MSVC")
+    message(FATAL_ERROR "vlemu needs Windows and a GCC, Clang, or MSVC compiler.")
 endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -11,8 +11,13 @@ endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-add_compile_options(-Wall -Wextra -Wno-unused-parameter)
-add_link_options(-static)
+if(NOT MSVC)
+    add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+    add_link_options(-static)
+else()
+    add_compile_options(/W3 $<$<COMPILE_LANGUAGE:C>:/experimental:c11atomics>)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
 
 add_library(vlcore STATIC
     src/vl_assets.c
