@@ -35,15 +35,20 @@ static int read_vlq(const uint8_t *buf, size_t end, size_t *pos, uint32_t *out) 
 
 static int push_event(VlSmfPlayer *p, uint32_t tick, uint32_t seq,
                       const uint8_t *msg, size_t msg_len) {
+    if (msg_len > UINT32_MAX - p->blob_len) return -1;
     if (p->blob_len + msg_len > p->blob_cap) {
-        size_t ncap = p->blob_cap ? p->blob_cap * 2 : 4096;
-        while (ncap < p->blob_len + msg_len) ncap *= 2;
+        size_t ncap = p->blob_cap ? p->blob_cap : 4096;
+        while (ncap < p->blob_len + msg_len) {
+            if (ncap > SIZE_MAX / 2) return -1;
+            ncap *= 2;
+        }
         uint8_t *nb = (uint8_t *)realloc(p->msg_blob, ncap);
         if (!nb) return -1;
         p->msg_blob = nb;
         p->blob_cap = ncap;
     }
     if (p->event_count >= p->event_cap) {
+        if (p->event_cap > SIZE_MAX / sizeof(VlSmfEvent) / 2) return -1;
         size_t ncap = p->event_cap ? p->event_cap * 2 : 256;
         VlSmfEvent *ne = (VlSmfEvent *)realloc(p->events, ncap * sizeof(VlSmfEvent));
         if (!ne) return -1;
@@ -90,7 +95,7 @@ static double ticks_to_sec(uint32_t tick, uint16_t division,
         return (double)tick / (fps * tpf);
     }
 
-    double tpq = (double)(division == 0 ? 480 : division);
+    double tpq = (double)division;
     double sec = 0.0;
     uint32_t prev_tick = 0;
     uint32_t cur_tempo = 500000u; /* 120 BPM default */
@@ -115,43 +120,43 @@ int vl_smf_load_memory(VlSmfPlayer *p, const uint8_t *data, size_t len) {
 
     if (memcmp(data, "MThd", 4) != 0) return -2;
     uint32_t hdr_len = be32(data + 4);
-    if (hdr_len < 6 || 8 + hdr_len > len) return -3;
+    if (hdr_len < 6 || hdr_len > len - 8) return -3;
 
     p->format = be16(data + 8);
     p->num_tracks = be16(data + 10);
     p->division = be16(data + 12);
+    if (p->num_tracks == 0 || p->division == 0 ||
+        ((p->division & 0x8000u) && !(p->division & 0xffu))) return -3;
 
     TempoEvent *tempos = NULL;
     size_t tempo_count = 0, tempo_cap = 0;
 
-    size_t pos = 8 + hdr_len;
+    size_t pos = 8 + (size_t)hdr_len;
     uint32_t seq = 0;
     uint32_t max_tick = 0;
 
-    for (uint16_t t = 0; t < p->num_tracks && pos + 8 <= len; t++) {
-        if (memcmp(data + pos, "MTrk", 4) != 0) {
-            uint32_t clen = be32(data + pos + 4);
-            if (pos + 8 + clen > len) break;
-            pos += 8 + clen;
-            t--;
-            continue;
-        }
-        uint32_t trk_len = be32(data + pos + 4);
-        size_t trk_start = pos + 8;
-        size_t trk_end = trk_start + trk_len;
-        if (trk_end > len) trk_end = len;
-        pos = trk_end;
-
-        size_t tp = trk_start;
+    int error = -6;
+    for (uint16_t t = 0; t < p->num_tracks;) {
+        if (len - pos < 8) goto fail;
+        bool is_track = memcmp(data + pos, "MTrk", 4) == 0;
+        uint32_t chunk_len = be32(data + pos + 4);
+        pos += 8;
+        if (chunk_len > len - pos) goto fail;
+        size_t tp = pos;
+        pos += chunk_len;
+        if (!is_track) continue;
+        t++;
+        size_t trk_end = pos;
         uint32_t tick = 0;
         uint8_t running_status = 0;
 
         while (tp < trk_end) {
             uint32_t delta = 0;
-            if (read_vlq(data, trk_end, &tp, &delta) != 0) break;
+            if (read_vlq(data, trk_end, &tp, &delta) != 0) goto fail;
+            if (delta > UINT32_MAX - tick) goto fail;
             tick += delta;
             if (tick > max_tick) max_tick = tick;
-            if (tp >= trk_end) break;
+            if (tp >= trk_end) goto fail;
 
             uint8_t b = data[tp];
             uint8_t status = 0;
@@ -161,28 +166,28 @@ int vl_smf_load_memory(VlSmfPlayer *p, const uint8_t *data, size_t len) {
                 if (status < 0xF0u) running_status = status;
                 else if (status < 0xF8u) running_status = 0;
             } else {
-                if (running_status == 0) break;
+                if (running_status == 0) goto fail;
                 status = running_status;
             }
 
             if (status == 0xFFu) {
-                if (tp >= trk_end) break;
+                if (tp >= trk_end) goto fail;
                 uint8_t meta_type = data[tp++];
                 uint32_t meta_len = 0;
-                if (read_vlq(data, trk_end, &tp, &meta_len) != 0) break;
-                if (tp + meta_len > trk_end) break;
+                if (read_vlq(data, trk_end, &tp, &meta_len) != 0) goto fail;
+                if (meta_len > trk_end - tp) goto fail;
                 if (meta_type == 0x51u && meta_len == 3) {
                     uint32_t uspq = ((uint32_t)data[tp] << 16) |
                                     ((uint32_t)data[tp + 1] << 8) |
                                     (uint32_t)data[tp + 2];
                     if (uspq > 0) {
                         if (tempo_count >= tempo_cap) {
+                            if (tempo_cap > SIZE_MAX / sizeof(TempoEvent) / 2) goto fail;
                             size_t ncap = tempo_cap ? tempo_cap * 2 : 16;
                             TempoEvent *nt = (TempoEvent *)realloc(tempos, ncap * sizeof(TempoEvent));
                             if (!nt) {
-                                free(tempos);
-                                vl_smf_free(p);
-                                return -4;
+                                error = -4;
+                                goto fail;
                             }
                             tempos = nt;
                             tempo_cap = ncap;
@@ -197,31 +202,34 @@ int vl_smf_load_memory(VlSmfPlayer *p, const uint8_t *data, size_t len) {
                 if (meta_type == 0x2Fu) break; /* End of track */
             } else if (status == 0xF0u || status == 0xF7u) {
                 uint32_t sx_len = 0;
-                if (read_vlq(data, trk_end, &tp, &sx_len) != 0) break;
-                if (tp + sx_len > trk_end) break;
-                if (status == 0xF0u && sx_len > 0) {
+                if (read_vlq(data, trk_end, &tp, &sx_len) != 0) goto fail;
+                if (sx_len > trk_end - tp) goto fail;
+                /* F0 is transmitted. F7 marks continuation or escaped data. */
+                if (status == 0xF0u) {
                     uint8_t *sx = (uint8_t *)malloc((size_t)sx_len + 1);
-                    if (sx) {
-                        sx[0] = 0xF0u;
-                        memcpy(sx + 1, data + tp, sx_len);
-                        push_event(p, tick, seq++, sx, (size_t)sx_len + 1);
-                        free(sx);
-                    }
+                    if (!sx) goto event_error;
+                    sx[0] = 0xF0u;
+                    memcpy(sx + 1, data + tp, sx_len);
+                    int result = push_event(p, tick, seq++, sx, (size_t)sx_len + 1);
+                    free(sx);
+                    if (result != 0) goto event_error;
+                } else if (sx_len && push_event(p, tick, seq++, data + tp, sx_len) != 0) {
+                    goto event_error;
                 }
                 tp += sx_len;
             } else if (status >= 0x80u && status < 0xF0u) {
                 int hi = status & 0xF0u;
                 int dlen = (hi == 0xC0 || hi == 0xD0) ? 1 : 2;
-                if (tp + (size_t)dlen > trk_end) break;
+                if ((size_t)dlen > trk_end - tp) goto fail;
                 uint8_t msg[3];
                 msg[0] = status;
                 msg[1] = data[tp++];
                 if (dlen == 2) msg[2] = data[tp++];
                 if (push_event(p, tick, seq++, msg, (size_t)(1 + dlen)) != 0) {
-                    free(tempos);
-                    vl_smf_free(p);
-                    return -5;
+                    goto event_error;
                 }
+            } else {
+                goto fail;
             }
         }
     }
@@ -245,6 +253,13 @@ int vl_smf_load_memory(VlSmfPlayer *p, const uint8_t *data, size_t len) {
     p->play_index = 0;
     p->position_sec = 0.0;
     return 0;
+
+event_error:
+    error = -5;
+fail:
+    free(tempos);
+    vl_smf_free(p);
+    return error;
 }
 
 int vl_smf_load(VlSmfPlayer *p, const char *path) {
@@ -304,7 +319,7 @@ void vl_smf_advance(VlSmfPlayer *p, double dt_sec, VlSmfMsgCallback on_msg, void
 
 bool vl_smf_is_finished(const VlSmfPlayer *p) {
     if (!p) return true;
-    return p->play_index >= p->event_count;
+    return p->play_index >= p->event_count && p->position_sec >= p->duration_sec;
 }
 
 double vl_smf_get_duration_sec(const VlSmfPlayer *p) {
