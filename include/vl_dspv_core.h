@@ -65,7 +65,7 @@ typedef struct VlDspVCore {
     bool host_flag[8];
     int32_t arrival[16];
     uint32_t arriving;
-    int32_t time;
+    uint32_t time;
     int32_t write_address;
     int32_t skip_to;
     int32_t prev_r;

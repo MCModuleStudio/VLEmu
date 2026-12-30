@@ -568,7 +568,7 @@ int32_t vl_dspv_core_sample(VlDspVCore *c) {
     const int r_delay = c->read_delay;
 
     int64_t sum = c->acc;
-    int32_t now = c->time;
+    uint32_t now = c->time;
     uint32_t pending = c->arriving;
     int32_t latch = c->mem_latch;
     int32_t data = c->write_data;
@@ -693,6 +693,7 @@ void vl_dspv_core_step(VlDspVCore *c, int s) {
     s &= 255;
     if (s == 0) {
         c->skip_to = 0;
+        glide_parameters(c);
         step_noise(c);
     }
     int at = c->time & 15;
